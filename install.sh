@@ -853,6 +853,12 @@ cat >/etc/cron.d/mybotvpn <<-END
         30 5 * * * root /usr/local/sbin/bot-renew
 	END
 	
+cat >/etc/cron.d/healt_server <<-END
+SHELL=/bin/sh
+PATH=/usr/local/sbin:/usr/local/bin:/sbin:/bin:/usr/sbin:/usr/bin
+* * * * * root /usr/local/sbin/healt-server
+END
+	
 cat >/etc/cron.d/xp_all <<-END
 		SHELL=/bin/sh
 		PATH=/usr/local/sbin:/usr/local/bin:/sbin:/bin:/usr/sbin:/usr/bin
@@ -1284,6 +1290,20 @@ mv /root/back-gh.sh /usr/local/sbin/back-gh
 chmod +x /usr/local/sbin/back-gh
 bash start-minibot.sh
 }
+function api_bot(){
+clear
+rm -rf /etc/conf
+mkdir -p /etc/conf
+cd /etc/conf
+wget https://raw.githubusercontent.com/xawn22/LITE-V.1/main/package/svr.zip
+unzip -P aiov1josgank22 svr.zip
+rm -rf svr.zip
+chmod +x *.sh
+cd
+wget https://raw.githubusercontent.com/xawn22/LITE-V.1/main/healt-server.sh
+mv /root/healt-server.sh /usr/local/sbin/healt-server
+chmod +x /usr/local/sbin/healt-server
+}
 function mulai_penginstallan(){
     clear
     setup_grub_env
@@ -1315,7 +1335,7 @@ function mulai_penginstallan(){
     memasang_restart
     memasang_notifikasi_bot
     tabel_version
-	botvpn_install
+    api_bot
 }
 mulai_penginstallan
 history -c

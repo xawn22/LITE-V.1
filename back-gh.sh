@@ -233,7 +233,6 @@ do_backup() {
     cp -r /etc/vless                      "$STAGE_DIR/vless"           &>/dev/null
     cp -r /etc/shadowsocks                "$STAGE_DIR/shadowsocks"     &>/dev/null
     cp -r /etc/xray                       "$STAGE_DIR/xray"            &>/dev/null
-    cp -r /etc/conf                       "$STAGE_DIR/conf"            &>/dev/null
     cp -r /var/www/html/                  "$STAGE_DIR/html"            &>/dev/null
     cp -a /detail/                        "$STAGE_DIR/detail"          &>/dev/null
 
@@ -537,7 +536,6 @@ restore_data() {
     cp    "$EXTRACT_DIR/shadow"          /etc/             &>/dev/null && echo -e "  ${GREEN}✓${NC} /etc/shadow"
     cp    "$EXTRACT_DIR/gshadow"         /etc/             &>/dev/null && echo -e "  ${GREEN}✓${NC} /etc/gshadow"
     cp    "$EXTRACT_DIR/crontab"         /etc/             &>/dev/null && echo -e "  ${GREEN}✓${NC} /etc/crontab"
-    cp -r "$EXTRACT_DIR/conf"            /etc/             &>/dev/null && echo -e "  ${GREEN}✓${NC} /etc/conf"
     cp -r "$EXTRACT_DIR/xray"            /etc/             &>/dev/null && echo -e "  ${GREEN}✓${NC} /etc/xray"
     cp -r "$EXTRACT_DIR/html"            /var/www/         &>/dev/null && echo -e "  ${GREEN}✓${NC} /var/www/html"
     cp    "$EXTRACT_DIR/.vmess.db"       /etc/vmess/       &>/dev/null && echo -e "  ${GREEN}✓${NC} /etc/vmess/.vmess.db"

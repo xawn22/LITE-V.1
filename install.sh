@@ -1173,83 +1173,237 @@ mkdir -p /etc/haproxy
 cat /etc/xray/xray.crt /etc/xray/xray.key > /etc/haproxy/hap.pem
 echo -e "${BIWhite}Generate New Configuration HAProxy${NC}"
 cat > /etc/haproxy/haproxy.cfg << 'EOF'
+# HAPROXY CONFIG YANG SUDAH DIPERBAIKI
+# Backup original: cp /etc/haproxy/haproxy.cfg /etc/haproxy/haproxy.cfg.backup
+
 global
     stats socket /run/haproxy/admin.sock mode 660 level admin expose-fd listeners
     stats timeout 1d
     log /dev/log local0
     log /dev/log local1 notice
     log /dev/log local0 info
+    
+    # ===== PERFORMANCE TUNING =====
     tune.h2.initial-window-size 2147483647
     tune.ssl.default-dh-param 2048
+    tune.maxconn 10000              # Increase max connections (default 2000)
+    tune.bufsize 16384              # Increase buffer size
+    tune.http.maxhdr 101            # Increase max header count
+    
+    # ===== SOCKET TUNING =====
     pidfile /run/haproxy.pid
     chroot /var/lib/haproxy
     user haproxy
     group haproxy
     daemon
+    
+    # ===== SSL CONFIGURATION =====
     ssl-default-bind-ciphers ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305:DHE-RSA-AES128-GCM-SHA256:DHE-RSA-AES256-GCM-SHA384
     ssl-default-bind-ciphersuites TLS_AES_128_GCM_SHA256:TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256
-    ssl-default-bind-options no-sslv3 no-tlsv10 no-tlsv11
+    ssl-default-bind-options no-sslv3 no-tlsv10 no-tlsv11 ssl-min-ver TLSv1.2
     ca-base /etc/ssl/certs
     crt-base /etc/ssl/private
+
 defaults
     log global
     mode tcp
+    option tcplog
     option dontlognull
-    timeout connect 200ms
-    timeout client  300s
-    timeout server  300s
+    
+    # ========== TIMEOUT SETTINGS (PENTING!) ==========
+    # Connect: sambung ke backend - 1000ms sudah cukup
+    timeout connect 1000ms          # FIX: naik dari 200ms
+    
+    # Client: koneksi dari client - 600 detik (10 menit) - untuk keepalive
+    timeout client  600s            # FIX: naik dari 300s
+    
+    # Server: koneksi ke backend - 600 detik (10 menit)
+    timeout server  600s            # FIX: naik dari 300s
+    
+    # HTTP Keep-Alive
+    timeout http-keep-alive 60s
+    timeout http-request    30s
+    timeout tunnel          1h      # Untuk long-lived connections (WebSocket, gRPC)
+
+# ============================================================================
+# FRONTEND: Multi-port handler (222-1000)
+# ============================================================================
 frontend multiport
     mode tcp
     bind *:222-1000 tfo
+    option tcplog
+    
+    # ===== TCP INSPECTION =====
+    # Inspect delay - tunggu hingga 500ms untuk buffer request
     tcp-request inspect-delay 500ms
+    
+    # Accept jika HTTP atau SSL ClientHello
     tcp-request content accept if HTTP
     tcp-request content accept if { req.ssl_hello_type 1 }
+    
+    # ===== ROUTING =====
     use_backend recir_http if HTTP
     default_backend recir_https
+
+# ============================================================================
+# FRONTEND: ABNS HTTP (untuk loopback)
+# ============================================================================
 frontend multiports
     mode tcp
     bind abns@haproxy-http accept-proxy tfo
+    option tcplog
     default_backend recir_https_www
+
+# ============================================================================
+# FRONTEND: SSL/TLS handler (port 444, 777, ABNS)
+# ============================================================================
 frontend ssl
     mode tcp
+    
+    # Bind di port 444, 777
     bind *:444 tfo
     bind *:777 tfo
+    
+    # Bind via ABNS untuk loopback dengan SSL
     bind abns@haproxy-https accept-proxy ssl crt /etc/haproxy/hap.pem alpn h2,http/1.1 tfo
+    
+    option tcplog
+    
+    # ===== TCP INSPECTION =====
     tcp-request inspect-delay 500ms
     tcp-request content capture req.ssl_sni len 100
     tcp-request content accept if { req.ssl_hello_type 1 }
+    
+    # ===== CONNECTION RATE LIMITING (OPTIONAL) =====
+    # Uncomment jika ingin limit connection rate per IP
+    # stick-table type ip size 100k expire 30s store conn_rate(10s)
+    # tcp-request connection track-sc0 src
+    # tcp-request connection reject if { sc_conn_rate(0) gt 100 }
+    
+    # ===== ACL RULES =====
     acl chk-02_up hdr(Connection) -i upgrade
     acl chk-02_ws hdr(Upgrade) -i websocket
     acl this_payload payload(0,7) -m bin 5353482d322e30
     acl up-to ssl_fc_alpn -i h2
+    
+    # ===== ROUTING LOGIC =====
+    # Prioritas:
+    # 1. HTTP/2 ALPN -> GRPC backend
     use_backend GRUP_LITE if up-to
+    
+    # 2. WebSocket upgrade -> WebSocket backend
     use_backend LITE if chk-02_up chk-02_ws
+    
+    # 3. Regular HTTP/1.1 paths
     use_backend LITE if { path_reg -i ^\/(.*) }
+    
+    # 4. Trojan/SSH payload -> Bot/SSH backend
     use_backend BOT_LITE if this_payload
+    
+    # 5. Default fallback -> VPN backend
     default_backend CHANNEL_LITE
+
+# ============================================================================
+# BACKEND: HTTP Loopback untuk rewritten connections
+# ============================================================================
 backend recir_https_www
     mode tcp
+    option tcp-check
+    
+    # Health check: ping setiap 10s, timeout 2s, rise 3, fall 3
+    tcp-check connect port 2223 inter 10s fall 3 rise 3
+    
     server misssv-bau 127.0.0.1:2223 check
+
+# ============================================================================
+# BACKEND: WebSocket (HTTP/1.1)
+# ============================================================================
 backend LITE
     mode http
-    server lite-vermilion 127.0.0.1:1010 send-proxy check
+    option httpchk HEAD / HTTP/1.1\r\nHost:\ localhost\r\nConnection:\ close
+    balance roundrobin
+    
+    # Keep-alive to backend
+    option http-keep-alive
+    
+    # Server dengan proxy-protocol v2 untuk meneruskan client info
+    server lite-vermilion 127.0.0.1:1010 send-proxy-v2 check weight 100
+
+# ============================================================================
+# BACKEND: GRPC (HTTP/2)
+# ============================================================================
 backend GRUP_LITE
     mode tcp
-    server lite-vermilions 127.0.0.1:1013 send-proxy check
+    balance roundrobin
+    option tcp-check
+    
+    # Health check
+    tcp-check connect inter 10s fall 3 rise 3
+    
+    server lite-vermilions 127.0.0.1:1013 send-proxy-v2 check weight 100
+
+# ============================================================================
+# BACKEND: VPN/Default Channel
+# ============================================================================
 backend CHANNEL_LITE
     mode tcp
+    option tcp-check
     balance roundrobin
-    server y-lite 127.0.0.1:1194 check
-    server lite-x 127.0.0.1:1012 send-proxy check
+    
+    # Health check: try to connect setiap 10s
+    tcp-check connect inter 10s fall 3 rise 3 timeout 2s
+    
+    # Round-robin antara 2 backend
+    server y-lite 127.0.0.1:1194 check weight 50
+    server lite-x 127.0.0.1:1012 send-proxy-v2 check weight 50
+
+# ============================================================================
+# BACKEND: Bot/SSH (Trojan payload detection)
+# ============================================================================
 backend BOT_LITE
     mode tcp
-    server xiao-lite 127.0.0.1:2222 check
+    option tcp-check
+    balance roundrobin
+    
+    tcp-check connect inter 10s fall 3 rise 3
+    
+    server xiao-lite 127.0.0.1:2222 check weight 100
+
+# ============================================================================
+# BACKEND: HTTP Loopback untuk kembali ke nginx
+# ============================================================================
 backend recir_http
     mode tcp
-    server loopback-for-http abns@haproxy-http send-proxy-v2 check
+    option tcp-check
+    balance roundrobin
+    
+    tcp-check connect port 1010 inter 10s fall 3 rise 3
+    
+    server loopback-for-http abns@haproxy-http send-proxy-v2 check weight 100
+
+# ============================================================================
+# BACKEND: HTTPS Loopback untuk kembali ke nginx (SSL)
+# ============================================================================
 backend recir_https
     mode tcp
-    server loopback-for-https abns@haproxy-https send-proxy-v2 check
+    option tcp-check
+    balance roundrobin
+    
+    tcp-check connect port 1010 inter 10s fall 3 rise 3
+    
+    server loopback-for-https abns@haproxy-https send-proxy-v2 check weight 100
+
+# ============================================================================
+# STATS MONITORING (OPTIONAL)
+# Buka di: http://localhost:8404/stats
+# ============================================================================
+listen stats
+    mode http
+    bind 127.0.0.1:8404
+    stats enable
+    stats uri /stats
+    stats refresh 30s
+    stats admin if TRUE
 EOF
 echo -e "${BIWhite}Check Configuration HAProxy...${NC}"
 haproxy -c -f /etc/haproxy/haproxy.cfg
